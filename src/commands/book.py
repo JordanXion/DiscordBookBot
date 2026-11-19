@@ -28,7 +28,7 @@ def _option_for(book: Book) -> discord.SelectOption:
         detail += f" · {book.release_year}"
     return discord.SelectOption(
         label=truncate(book.title, 95),
-        value=book.source_id,
+        value=book.lookup_key,
         description=truncate(detail, 95),
     )
 
@@ -65,13 +65,13 @@ class BookCog(commands.Cog):
             )
             return
 
-        # Search hits are thin (Typesense documents); the embed is built from
-        # a full detail fetch, which is cached for a week.
-        top = results[0]
-        try:
-            detailed = await self.bot.catalog.detail(top.source_id) or top
-        except ProviderError:
-            detailed = top
+        # Hardcover search hits are thin; Google search already returns volume metadata.
+        top = detailed = results[0]
+        if top.source_provider == self.bot.catalog.provider.name:
+            try:
+                detailed = await self.bot.catalog.detail(top.lookup_key) or top
+            except ProviderError:
+                pass
 
         book_id = await self.bot.catalog.store(detailed)
         stats = await ub_repo.stats_for_book(
@@ -83,7 +83,7 @@ class BookCog(commands.Cog):
 
         alternatives = [_option_for(b) for b in results] if len(results) > 1 else None
         view = build_book_view(
-            book_id, interaction.user.id, alternatives, top.source_id
+            book_id, interaction.user.id, alternatives, top.lookup_key
         )
         await interaction.followup.send(
             embed=book_embed(detailed, stats=stats), view=view

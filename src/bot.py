@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 from .catalog import Catalog
 from .config import settings
 from .db import Database
+from .providers.google_books import GoogleBooksProvider
 from .providers.hardcover import HardcoverProvider
 from .repos import cache
 from .ui.views import (
@@ -42,7 +43,9 @@ class BookBot(commands.Bot):
             rate_per_minute=settings.rate_limit_per_minute,
             burst=settings.rate_limit_burst,
         )
-        self.catalog = Catalog(self.db, self.provider)
+        google_key = settings.google_books_api_key.strip()
+        self.google_books = GoogleBooksProvider(google_key) if google_key else None
+        self.catalog = Catalog(self.db, self.provider, self.google_books)
 
     async def setup_hook(self) -> None:
         await self.db.connect()
@@ -80,6 +83,8 @@ class BookBot(commands.Bot):
         self.prune_cache.cancel()
         await super().close()
         await self.provider.aclose()
+        if self.google_books is not None:
+            await self.google_books.aclose()
         await self.db.close()
 
     @tasks.loop(hours=24)
@@ -101,7 +106,9 @@ def configure_logging() -> None:
     )
     # discord.py's gateway chatter is noisy at INFO.
     logging.getLogger("discord").setLevel(logging.WARNING)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Do not log upstream request URLs, which can contain credentials.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 async def main() -> None:

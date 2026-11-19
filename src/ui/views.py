@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
+from ..providers.base import ProviderError
 from ..repos import user_books as ub_repo
 from .embeds import stars
 
@@ -324,7 +325,10 @@ class ResultPicker(
         await interaction.response.defer()
         bot = _bot(interaction)
 
-        book = await bot.catalog.detail(source_id)
+        try:
+            book = await bot.catalog.detail(source_id)
+        except ProviderError:
+            book = None
         if book is None:
             await interaction.followup.send(
                 "That book's details could not be loaded.", ephemeral=True

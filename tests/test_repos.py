@@ -45,6 +45,23 @@ async def test_books_dedupe_across_providers_by_isbn(db) -> None:
     assert hardcover_id == openlibrary_id
 
 
+async def test_google_match_keeps_hardcover_metadata_and_shelf(db) -> None:
+    book_id = await store(db, make_book())
+    async with db.transaction() as conn:
+        await ub.mark_reading(conn, GUILD, ALICE, book_id)
+    google = make_book(
+        source_provider="google books", source_id="volume", title="Google title"
+    )
+    assert await store(db, google) == book_id
+    google.isbn13 = None
+    assert await store(db, google) == book_id  # provider alias survives without an ISBN
+    stored = await books_repo.get(db.conn, book_id)
+    assert stored is not None and stored.source_provider == "hardcover"
+    assert stored.title == "Dune"
+    entry = await ub.get(db.conn, GUILD, ALICE, book_id)
+    assert entry is not None and entry.status == ub.STATUS_READING
+
+
 async def test_books_without_isbn_stay_separate(db) -> None:
     a = await store(db, make_book(source_id="1", isbn13=None))
     b = await store(db, make_book(source_id="2", isbn13=None))

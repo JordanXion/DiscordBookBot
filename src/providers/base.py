@@ -32,6 +32,10 @@ class Book:
     tags: list[str] = field(default_factory=list)
 
     @property
+    def lookup_key(self) -> str:
+        return f"{self.source_provider}:{self.source_id}"
+
+    @property
     def author_line(self) -> str:
         if not self.authors:
             return "Unknown author"

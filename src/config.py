@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     discord_token: str
     hardcover_token: str
+    google_books_api_key: str = ""
 
     # When set, slash commands sync to this guild only and appear instantly.
     # Unset (the production case) registers them globally, which Discord can

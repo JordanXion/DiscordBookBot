@@ -20,6 +20,7 @@ from ..repos.user_books import (
 
 ACCENT = discord.Colour(0x8B5E3C)
 DESCRIPTION_LIMIT = 500
+GOOGLE_BOOKS_ATTRIBUTION = "https://books.google.com/googlebooks/images/poweredby.png"
 
 
 def stars(rating: float | None) -> str:
@@ -68,6 +69,8 @@ def book_embed(book: Book, *, stats: BookStats | None = None) -> discord.Embed:
 
     if book.cover_url:
         embed.set_thumbnail(url=book.cover_url)
+    if book.source_provider == "google books":
+        embed.set_footer(text="Google Books", icon_url=GOOGLE_BOOKS_ATTRIBUTION)
 
     details: list[str] = []
     if book.release_year:

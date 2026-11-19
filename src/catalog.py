@@ -21,23 +21,31 @@ log = logging.getLogger(__name__)
 
 
 class Catalog:
-    def __init__(self, db: Database, provider: BookProvider) -> None:
+    def __init__(
+        self, db: Database, provider: BookProvider, fallback: BookProvider | None = None
+    ) -> None:
         self.db = db
         self.provider = provider
+        self.fallback = fallback
 
     async def lookup(self, query: str, *, limit: int = 5) -> list[Book]:
         """Resolve a user's query to candidate books, best match first."""
         query = query.strip()
-        if not query:
+        if not query or limit <= 0:
             return []
 
         # Providers are handed a canonical ISBN-13, so the 10- and 13-digit
         # forms of the same book also share one cache entry.
         if (isbn13 := to_isbn13(query)) is not None:
             book = await self._by_isbn(isbn13)
+            if book is None and self.fallback is not None:
+                book = await self.fallback.by_isbn(isbn13)
             return [book] if book else []
 
-        return await self._search(query, limit=limit)
+        results = await self._search(query, limit=limit)
+        if not results and self.fallback is not None:
+            return await self.fallback.search(query, limit=limit)
+        return results
 
     async def _search(self, query: str, *, limit: int) -> list[Book]:
         key = f"{self.provider.name}:search:{limit}:{query.casefold()}"
@@ -63,9 +71,18 @@ class Catalog:
             )
         return book
 
-    async def detail(self, source_id: str) -> Book | None:
-        """Full metadata for one book. Search hits are thin, so the embed is
-        always built from a detail fetch."""
+    async def detail(self, lookup_key: str) -> Book | None:
+        """Resolve a provider-qualified ID or a legacy bare Hardcover ID."""
+        provider_name, sep, source_id = lookup_key.partition(":")
+        if not sep:
+            provider_name, source_id = self.provider.name, provider_name
+        if not source_id:
+            return None
+        if self.fallback is not None and provider_name == self.fallback.name:
+            return await self.fallback.get(source_id)
+        if provider_name != self.provider.name:
+            return None
+
         key = f"{self.provider.name}:book:{source_id}"
         if (cached := await cache.get(self.db.conn, key)) is not cache.MISS:
             return Book(**cached) if cached else None

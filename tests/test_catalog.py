@@ -118,3 +118,34 @@ async def test_store_and_load_round_trip(db) -> None:
     assert loaded is not None
     assert loaded.title == "Dune"
     assert loaded.authors == ["Frank Herbert"]
+
+
+async def test_cached_primary_miss_still_falls_back(db) -> None:
+    primary = FakeProvider()
+    assert await Catalog(db, primary).lookup("dune") == []
+
+    book = make_book(source_provider="google books")
+    fallback = FakeProvider([book])
+    fallback.name = book.source_provider
+    catalog = Catalog(db, primary, fallback)
+    assert await catalog.lookup("dune") == [book]
+    assert primary.search_calls == 1
+    assert await catalog.lookup(book.isbn13) == [book]
+    assert fallback.seen_isbns == [book.isbn13]
+    assert await catalog.lookup("dune") == [book]
+    assert fallback.search_calls == 2  # No Google query cache.
+
+
+async def test_detail_routes_legacy_and_qualified_ids_without_collision(db) -> None:
+    hardcover = make_book()
+    google = make_book(source_provider="google books")
+    fallback = FakeProvider([google])
+    fallback.name = google.source_provider
+    catalog = Catalog(db, FakeProvider([hardcover]), fallback)
+
+    assert await catalog.lookup("dune") == [hardcover]
+    assert fallback.search_calls == 0
+    assert await catalog.detail("1") == hardcover
+    assert await catalog.detail(google.lookup_key) == google
+    assert await catalog.detail(hardcover.lookup_key) == hardcover
+    assert await catalog.detail("unknown:1") is None

@@ -90,9 +90,9 @@ async def upsert(conn: aiosqlite.Connection, book: Book) -> int:
                 pages = ?, cover_url = ?, average_rating = ?, ratings_count = ?,
                 tags = ?, source_provider = ?, source_id = ?, source_url = ?,
                 updated_at = datetime('now')
-            WHERE id = ?
+            WHERE id = ? AND (source_provider != 'hardcover' OR ? = 'hardcover')
             """,
-            (*values, book_id),
+            (*values, book_id, book.source_provider),
         )
 
     await conn.execute(

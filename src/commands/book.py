@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING
 
 import discord
@@ -12,7 +13,7 @@ from discord.ext import commands
 from ..providers.base import Book, ProviderError, RateLimited
 from ..repos import user_books as ub_repo
 from ..ui.embeds import book_embed, reading_board_embed, shelf_embed, truncate
-from ..ui.views import build_book_view
+from ..ui.views import build_book_view, build_shelf_view, resolve_user, shelf_header
 
 if TYPE_CHECKING:
     from ..bot import BookBot
@@ -20,6 +21,17 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 SEARCH_LIMIT = 5
+
+# A raw ID or a pasted mention like <@123> or <@!123>.
+_USER_ID = re.compile(r"<@!?(\d{17,20})>|(\d{17,20})")
+
+
+def parse_user_id(text: str) -> int | None:
+    """Parse a Discord user ID typed into a slash-command option."""
+    match = _USER_ID.fullmatch(text.strip())
+    if match is None:
+        return None
+    return int(match[1] or match[2])
 
 
 def _option_for(book: Book) -> discord.SelectOption:
@@ -90,17 +102,53 @@ class BookCog(commands.Cog):
         )
 
     @app_commands.command(name="shelf", description="Show what someone has logged here")
-    @app_commands.describe(member="Whose shelf to show (defaults to you)")
+    @app_commands.describe(
+        member="Whose shelf to show (defaults to you)",
+        user_id="Or a user ID, for someone who isn't in this server",
+    )
     @app_commands.guild_only()
     async def shelf(
-        self, interaction: discord.Interaction, member: discord.Member | None = None
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+        user_id: str | None = None,
     ) -> None:
-        target = member or interaction.user
-        items = await ub_repo.shelf(
-            self.bot.db.conn, interaction.guild_id or 0, target.id
-        )
+        guild_id = interaction.guild_id or 0
+        target: discord.abc.User | None
+        if user_id is not None:
+            if member is not None:
+                await interaction.response.send_message(
+                    "Pick a member or a user ID, not both.", ephemeral=True
+                )
+                return
+            parsed = parse_user_id(user_id)
+            if parsed is None:
+                await interaction.response.send_message(
+                    f"`{truncate(user_id, 40)}` isn't a Discord user ID. "
+                    "IDs are 17 to 20 digits, like `346674806550298625`.",
+                    ephemeral=True,
+                )
+                return
+            target_id = parsed
+            target = await resolve_user(interaction, target_id)
+        else:
+            target = member or interaction.user
+            target_id = target.id
+
+        page = await ub_repo.shelf_page(self.bot.db.conn, guild_id, target_id)
+        if target is None and not page.total:
+            await interaction.response.send_message(
+                f"Couldn't find a Discord user with ID `{target_id}`, and nothing "
+                "is logged for that ID here.",
+                ephemeral=True,
+            )
+            return
+
+        name, avatar = shelf_header(target, target_id)
+        view = build_shelf_view(target_id, page.page, page.pages)
         await interaction.response.send_message(
-            embed=shelf_embed(target, items, page=1, pages=1)
+            embed=shelf_embed(name, avatar, page),
+            view=view or discord.utils.MISSING,
         )
 
     @app_commands.command(

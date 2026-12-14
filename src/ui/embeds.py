@@ -12,10 +12,13 @@ import discord
 
 from ..providers.base import Book
 from ..repos.user_books import (
+    SHELF_PAGE_SIZE,
     STATUS_FINISHED,
+    STATUS_READING,
     STATUS_WANT_TO_READ,
     BookStats,
     ShelfItem,
+    ShelfPage,
 )
 
 ACCENT = discord.Colour(0x8B5E3C)
@@ -110,45 +113,50 @@ def book_embed(book: Book, *, stats: BookStats | None = None) -> discord.Embed:
     return embed
 
 
-def shelf_embed(
-    member: discord.abc.User, items: list[ShelfItem], *, page: int, pages: int
-) -> discord.Embed:
-    wanted = [i for i in items if i.status == STATUS_WANT_TO_READ]
-    reading = [i for i in items if i.status == "reading"]
-    finished = [i for i in items if i.status == STATUS_FINISHED]
+_SHELF_SECTIONS = {
+    STATUS_WANT_TO_READ: "🔖 Want to read",
+    STATUS_READING: "📖 Reading",
+    STATUS_FINISHED: "✅ Finished",
+}
 
+
+def _shelf_line(item: ShelfItem) -> str:
+    line = f"• {truncate(item.title, 60)}"
+    if item.status == STATUS_FINISHED:
+        line += f" — {stars(item.rating)}"
+    return line
+
+
+def shelf_embed(name: str, avatar_url: str | None, shelf: ShelfPage) -> discord.Embed:
+    """Render one page of a shelf. Counts cover the whole shelf, not the page."""
+    counts = shelf.counts
     embed = discord.Embed(
-        title=f"{member.display_name}'s shelf",
+        title=f"{name}'s shelf",
         colour=ACCENT,
         description=(
-            f"{len(wanted)} want to read · {len(reading)} in progress · "
-            f"{len(finished)} finished"
-            if items
+            f"{counts[STATUS_WANT_TO_READ]} want to read · "
+            f"{counts[STATUS_READING]} in progress · "
+            f"{counts[STATUS_FINISHED]} finished"
+            if shelf.total
             else "Nothing logged yet."
         ),
     )
-    embed.set_thumbnail(url=member.display_avatar.url)
+    if avatar_url:
+        embed.set_thumbnail(url=avatar_url)
 
-    if wanted:
+    offset = (shelf.page - 1) * SHELF_PAGE_SIZE
+    for status, label in _SHELF_SECTIONS.items():
+        items = shelf.sections.get(status) or []
+        if not items:
+            continue
+        if counts[status] > SHELF_PAGE_SIZE:
+            label += f" ({offset + 1}–{offset + len(items)} of {counts[status]})"
         embed.add_field(
-            name="🔖 Want to read",
-            value="\n".join(f"• {truncate(i.title, 60)}" for i in wanted[:10]),
-            inline=False,
+            name=label, value="\n".join(_shelf_line(i) for i in items), inline=False
         )
-    if reading:
-        embed.add_field(
-            name="📖 Reading",
-            value="\n".join(f"• {truncate(i.title, 60)}" for i in reading[:10]),
-            inline=False,
-        )
-    if finished:
-        lines = [
-            f"• {truncate(i.title, 60)} — {stars(i.rating)}" for i in finished[:10]
-        ]
-        embed.add_field(name="✅ Finished", value="\n".join(lines), inline=False)
 
-    if pages > 1:
-        embed.set_footer(text=f"Page {page} of {pages}")
+    if shelf.pages > 1:
+        embed.set_footer(text=f"Page {shelf.page} of {shelf.pages}")
     return embed
 
 

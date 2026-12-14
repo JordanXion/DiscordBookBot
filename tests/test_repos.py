@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from src.providers.base import Book
 from src.repos import books as books_repo
-from src.repos import cache
+from src.repos import bot_status, cache
 from src.repos import user_books as ub
 
 GUILD = 111
@@ -196,3 +196,87 @@ async def test_cached_none_is_distinct_from_a_miss(db) -> None:
 
     assert await cache.get(db.conn, "known-missing") is None
     assert await cache.get(db.conn, "known-missing") is not cache.MISS
+
+
+async def fill_shelf(db, user_id: int, status: str, count: int, start: int = 0) -> None:
+    mark = {
+        ub.STATUS_WANT_TO_READ: ub.mark_want_to_read,
+        ub.STATUS_READING: ub.mark_reading,
+    }
+    for n in range(start, start + count):
+        book_id = await store(
+            db, make_book(source_id=f"{status}-{n}", isbn13=None, title=f"{status} {n}")
+        )
+        async with db.transaction() as conn:
+            if status == ub.STATUS_FINISHED:
+                await ub.mark_finished(conn, GUILD, user_id, book_id, rating=4.0)
+            else:
+                await mark[status](conn, GUILD, user_id, book_id)
+
+
+async def test_shelf_counts_are_not_capped(db) -> None:
+    await fill_shelf(db, ALICE, ub.STATUS_WANT_TO_READ, 105)
+    await fill_shelf(db, ALICE, ub.STATUS_FINISHED, 3)
+
+    counts = await ub.shelf_counts(db.conn, GUILD, ALICE)
+    assert counts == {
+        ub.STATUS_WANT_TO_READ: 105,
+        ub.STATUS_READING: 0,
+        ub.STATUS_FINISHED: 3,
+    }
+    page = await ub.shelf_page(db.conn, GUILD, ALICE)
+    assert page.pages == 11
+    assert page.total == 108
+
+
+async def test_shelf_pages_cover_every_book_once(db) -> None:
+    await fill_shelf(db, ALICE, ub.STATUS_WANT_TO_READ, 23)
+    await fill_shelf(db, ALICE, ub.STATUS_READING, 2)
+
+    first = await ub.shelf_page(db.conn, GUILD, ALICE, 1)
+    assert first.pages == 3
+    assert len(first.sections[ub.STATUS_WANT_TO_READ]) == 10
+    assert len(first.sections[ub.STATUS_READING]) == 2
+
+    seen: list[int] = []
+    for number in range(1, 4):
+        page = await ub.shelf_page(db.conn, GUILD, ALICE, number)
+        assert page.page == number
+        seen.extend(i.book_id for i in page.sections[ub.STATUS_WANT_TO_READ])
+        if number > 1:
+            assert page.sections[ub.STATUS_READING] == []
+    assert len(seen) == len(set(seen)) == 23
+
+
+async def test_shelf_page_is_clamped_and_empty_shelf_has_one_page(db) -> None:
+    empty = await ub.shelf_page(db.conn, GUILD, BOB, 5)
+    assert (empty.page, empty.pages, empty.total) == (1, 1, 0)
+
+    await fill_shelf(db, ALICE, ub.STATUS_FINISHED, 12)
+    past_end = await ub.shelf_page(db.conn, GUILD, ALICE, 99)
+    assert (past_end.page, past_end.pages) == (2, 2)
+    assert len(past_end.sections[ub.STATUS_FINISHED]) == 2
+    assert (await ub.shelf_page(db.conn, GUILD, ALICE, 0)).page == 1
+
+
+async def test_shelf_page_is_scoped_to_guild_and_user(db) -> None:
+    await fill_shelf(db, ALICE, ub.STATUS_READING, 2)
+    assert (await ub.shelf_page(db.conn, 999, ALICE)).total == 0
+    assert (await ub.shelf_page(db.conn, GUILD, BOB)).total == 0
+
+
+async def test_bot_status_round_trip_and_clear(db) -> None:
+    assert await bot_status.get(db.conn) is None
+
+    async with db.transaction() as conn:
+        await bot_status.save(conn, bot_status.SavedStatus("playing", "chess"))
+        await bot_status.save(
+            conn, bot_status.SavedStatus("streaming", "live", "https://twitch.tv/x")
+        )
+    assert await bot_status.get(db.conn) == bot_status.SavedStatus(
+        "streaming", "live", "https://twitch.tv/x"
+    )
+
+    async with db.transaction() as conn:
+        await bot_status.clear(conn)
+    assert await bot_status.get(db.conn) is None

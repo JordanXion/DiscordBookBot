@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # take up to an hour to propagate.
     dev_guild_id: int | None = None
 
+    # Private guild that gets the owner-only /status commands. Unset means
+    # those commands are not registered anywhere.
+    admin_guild_id: int | None = None
+
     db_path: str = "data/bookbot.db"
     log_level: str = "INFO"
 
@@ -32,10 +36,10 @@ class Settings(BaseSettings):
     search_cache_ttl: int = 60 * 60  # 1 hour
     book_cache_ttl: int = 7 * 24 * 60 * 60  # 7 days
 
-    @field_validator("dev_guild_id", mode="before")
+    @field_validator("dev_guild_id", "admin_guild_id", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: Any) -> Any:
-        # A commented-out or empty DEV_GUILD_ID in .env means "not set",
+        # A commented-out or empty guild id in .env means "not set",
         # not "invalid integer".
         if isinstance(value, str) and not value.strip():
             return None

@@ -16,7 +16,7 @@ import discord
 
 from ..providers.base import ProviderError
 from ..repos import user_books as ub_repo
-from .embeds import stars
+from .embeds import shelf_embed, stars
 
 if TYPE_CHECKING:
     from ..bot import BookBot
@@ -377,4 +377,93 @@ def build_book_view(
             for option in alternatives
         ]
         view.add_item(ResultPicker(requester_id, options))
+    return view
+
+
+async def resolve_user(
+    interaction: discord.Interaction, user_id: int
+) -> discord.abc.User | None:
+    """Find a user for a shelf header, preferring their profile in this server.
+
+    Works for people who have left the server (or were never in it), since
+    shelves outlive membership.
+    """
+    guild = interaction.guild
+    if guild is not None:
+        if (member := guild.get_member(user_id)) is not None:
+            return member
+        try:
+            return await guild.fetch_member(user_id)
+        except discord.HTTPException:
+            pass  # Not a member (any more), or Discord hiccuped; try as a user.
+    client = interaction.client
+    if (user := client.get_user(user_id)) is not None:
+        return user
+    try:
+        return await client.fetch_user(user_id)
+    except discord.HTTPException:
+        return None
+
+
+def shelf_header(user: discord.abc.User | None, user_id: int) -> tuple[str, str | None]:
+    if user is None:
+        return f"User {user_id}", None
+    return user.display_name, user.display_avatar.url
+
+
+class ShelfPageButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"bk:shelf:(?P<direction>prev|next):(?P<user_id>\d+):(?P<page>\d+)",
+):
+    """Previous/next buttons on /shelf. The target page lives in the custom_id."""
+
+    def __init__(
+        self, direction: str, user_id: int, page: int, *, disabled: bool = False
+    ) -> None:
+        self.direction = direction
+        self.user_id = user_id
+        self.page = page
+        super().__init__(
+            discord.ui.Button(
+                label="Previous" if direction == "prev" else "Next",
+                emoji="◀️" if direction == "prev" else "▶️",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"bk:shelf:{direction}:{user_id}:{page}",
+                disabled=disabled,
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: Any, match: re.Match[str], /
+    ) -> ShelfPageButton:
+        return cls(match["direction"], int(match["user_id"]), int(match["page"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        guild_id = await _require_guild(interaction)
+        if guild_id is None:
+            return
+
+        bot = _bot(interaction)
+        shelf = await ub_repo.shelf_page(bot.db.conn, guild_id, self.user_id, self.page)
+        name, avatar = shelf_header(
+            await resolve_user(interaction, self.user_id), self.user_id
+        )
+        await interaction.response.edit_message(
+            embed=shelf_embed(name, avatar, shelf),
+            view=build_shelf_view(self.user_id, shelf.page, shelf.pages),
+        )
+
+
+def build_shelf_view(user_id: int, page: int, pages: int) -> discord.ui.View | None:
+    """Paging buttons, or nothing when the whole shelf fits on one page."""
+    if pages <= 1:
+        return None
+    view = discord.ui.View(timeout=None)
+    view.add_item(
+        ShelfPageButton("prev", user_id, max(page - 1, 1), disabled=page <= 1)
+    )
+    view.add_item(
+        ShelfPageButton("next", user_id, min(page + 1, pages), disabled=page >= pages)
+    )
     return view

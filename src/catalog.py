@@ -35,36 +35,54 @@ class Catalog:
             return []
 
         # Providers are handed a canonical ISBN-13, so the 10- and 13-digit
-        # forms of the same book also share one cache entry.
+        # forms of the same book also share one cache entry. Only a clean
+        # miss falls back; a primary outage raises instead.
         if (isbn13 := to_isbn13(query)) is not None:
-            book = await self._by_isbn(isbn13)
+            book = await self._by_isbn(self.provider, isbn13)
             if book is None and self.fallback is not None:
-                book = await self.fallback.by_isbn(isbn13)
+                book = await self._by_isbn(self.fallback, isbn13)
             return [book] if book else []
 
-        results = await self._search(query, limit=limit)
+        results = await self._search(self.provider, query, limit=limit)
         if not results and self.fallback is not None:
-            return await self.fallback.search(query, limit=limit)
+            return await self._search(self.fallback, query, limit=limit)
         return results
 
-    async def _search(self, query: str, *, limit: int) -> list[Book]:
-        key = f"{self.provider.name}:search:{limit}:{query.casefold()}"
+    # Cache keys start with the provider name, so each provider's answers
+    # are cached separately and never mix.
+
+    async def _search(
+        self, provider: BookProvider, query: str, *, limit: int
+    ) -> list[Book]:
+        key = f"{provider.name}:search:{limit}:{query.casefold()}"
         if (cached := await cache.get(self.db.conn, key)) is not cache.MISS:
             return [Book(**item) for item in cached]
 
-        results = await self.provider.search(query, limit=limit)
+        results = await provider.search(query, limit=limit)
         async with self.db.transaction() as conn:
             await cache.set(
                 conn, key, [asdict(b) for b in results], settings.search_cache_ttl
             )
         return results
 
-    async def _by_isbn(self, isbn: str) -> Book | None:
-        key = f"{self.provider.name}:isbn:{isbn}"
+    async def _by_isbn(self, provider: BookProvider, isbn: str) -> Book | None:
+        key = f"{provider.name}:isbn:{isbn}"
         if (cached := await cache.get(self.db.conn, key)) is not cache.MISS:
             return Book(**cached) if cached else None
 
-        book = await self.provider.by_isbn(isbn)
+        book = await provider.by_isbn(isbn)
+        async with self.db.transaction() as conn:
+            await cache.set(
+                conn, key, asdict(book) if book else None, settings.book_cache_ttl
+            )
+        return book
+
+    async def _get(self, provider: BookProvider, source_id: str) -> Book | None:
+        key = f"{provider.name}:book:{source_id}"
+        if (cached := await cache.get(self.db.conn, key)) is not cache.MISS:
+            return Book(**cached) if cached else None
+
+        book = await provider.get(source_id)
         async with self.db.transaction() as conn:
             await cache.set(
                 conn, key, asdict(book) if book else None, settings.book_cache_ttl
@@ -79,20 +97,10 @@ class Catalog:
         if not source_id:
             return None
         if self.fallback is not None and provider_name == self.fallback.name:
-            return await self.fallback.get(source_id)
+            return await self._get(self.fallback, source_id)
         if provider_name != self.provider.name:
             return None
-
-        key = f"{self.provider.name}:book:{source_id}"
-        if (cached := await cache.get(self.db.conn, key)) is not cache.MISS:
-            return Book(**cached) if cached else None
-
-        book = await self.provider.get(source_id)
-        async with self.db.transaction() as conn:
-            await cache.set(
-                conn, key, asdict(book) if book else None, settings.book_cache_ttl
-            )
-        return book
+        return await self._get(self.provider, source_id)
 
     async def store(self, book: Book) -> int:
         """Persist a book and return our internal id."""

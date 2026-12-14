@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
 from src.catalog import Catalog
-from src.providers.base import Book
+from src.providers.base import Book, ProviderError
 
 
 class FakeProvider:
@@ -133,7 +135,7 @@ async def test_cached_primary_miss_still_falls_back(db) -> None:
     assert await catalog.lookup(book.isbn13) == [book]
     assert fallback.seen_isbns == [book.isbn13]
     assert await catalog.lookup("dune") == [book]
-    assert fallback.search_calls == 2  # No Google query cache.
+    assert fallback.search_calls == 1  # Google search results are cached too.
 
 
 async def test_detail_routes_legacy_and_qualified_ids_without_collision(db) -> None:
@@ -149,3 +151,53 @@ async def test_detail_routes_legacy_and_qualified_ids_without_collision(db) -> N
     assert await catalog.detail(google.lookup_key) == google
     assert await catalog.detail(hardcover.lookup_key) == hardcover
     assert await catalog.detail("unknown:1") is None
+
+
+def make_fallback(*books: Book) -> FakeProvider:
+    fallback = FakeProvider(list(books))
+    fallback.name = "google books"
+    return fallback
+
+
+async def test_fallback_isbn_and_detail_are_cached(db) -> None:
+    book = make_book(source_provider="google books", source_id="vol1")
+    fallback = make_fallback(book)
+    catalog = Catalog(db, FakeProvider(), fallback)
+
+    assert await catalog.lookup(book.isbn13) == [book]
+    assert await catalog.lookup(book.isbn13) == [book]
+    assert fallback.isbn_calls == 1
+
+    assert await catalog.detail(book.lookup_key) == book
+    assert await catalog.detail(book.lookup_key) == book
+    assert fallback.get_calls == 1
+
+
+async def test_fallback_and_primary_caches_do_not_mix(db) -> None:
+    hardcover = make_book(title="Hardcover Dune")
+    google = make_book(source_provider="google books", title="Google Dune")
+    primary = FakeProvider([hardcover])
+    fallback = make_fallback(google)
+    catalog = Catalog(db, primary, fallback)
+
+    assert await catalog.detail("1") == hardcover
+    assert await catalog.detail(google.lookup_key) == google
+    assert (primary.get_calls, fallback.get_calls) == (1, 1)
+
+
+class BrokenProvider(FakeProvider):
+    async def search(self, query: str, *, limit: int = 5) -> list[Book]:
+        self.search_calls += 1
+        raise ProviderError("down")
+
+
+async def test_primary_outage_does_not_fall_back_or_cache(db) -> None:
+    primary = BrokenProvider()
+    fallback = make_fallback(make_book(source_provider="google books"))
+    catalog = Catalog(db, primary, fallback)
+
+    for _ in range(2):
+        with pytest.raises(ProviderError):
+            await catalog.lookup("dune")
+    assert primary.search_calls == 2
+    assert fallback.search_calls == 0

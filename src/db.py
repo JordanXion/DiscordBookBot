@@ -92,6 +92,16 @@ MIGRATIONS: list[str] = [
     CREATE INDEX idx_user_books_guild_status ON user_books(guild_id, status);
     CREATE INDEX idx_user_books_book ON user_books(guild_id, book_id);
     """,
+    """
+    -- The bot has one presence across every server, so this holds one row.
+    CREATE TABLE bot_status (
+        id         INTEGER PRIMARY KEY CHECK (id = 1),
+        kind       TEXT NOT NULL,
+        text       TEXT NOT NULL,
+        url        TEXT,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    """,
 ]
 
 

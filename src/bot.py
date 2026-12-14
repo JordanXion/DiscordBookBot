@@ -11,21 +11,23 @@ from discord.ext import commands, tasks
 from .catalog import Catalog
 from .config import settings
 from .db import Database
+from .presence import build_activity
 from .providers.google_books import GoogleBooksProvider
 from .providers.hardcover import HardcoverProvider
-from .repos import cache
+from .repos import bot_status, cache
 from .ui.views import (
     FinishedButton,
     RatingSelect,
     ReadingButton,
     ResultPicker,
+    ShelfPageButton,
     UnreadButton,
     WantToReadButton,
 )
 
 log = logging.getLogger(__name__)
 
-EXTENSIONS = ("src.commands.book",)
+EXTENSIONS = ("src.commands.book", "src.commands.admin")
 
 
 class BookBot(commands.Bot):
@@ -50,6 +52,11 @@ class BookBot(commands.Bot):
     async def setup_hook(self) -> None:
         await self.db.connect()
 
+        # Sent with every gateway identify, so the saved status comes back
+        # after restarts and reconnects. Nothing saved means no status.
+        saved = await bot_status.get(self.db.conn)
+        self.activity = build_activity(saved) if saved else None
+
         # Registered globally so components on old messages keep working
         # across restarts.
         for item in (
@@ -59,6 +66,7 @@ class BookBot(commands.Bot):
             UnreadButton,
             RatingSelect,
             ResultPicker,
+            ShelfPageButton,
         ):
             self.add_dynamic_items(item)
 
@@ -74,7 +82,20 @@ class BookBot(commands.Bot):
             synced = await self.tree.sync()
             log.info("synced %d commands globally", len(synced))
 
+        # The owner-only commands live only in the admin guild. When it is
+        # also the dev guild, the sync above already covered it.
+        admin_guild_id = settings.admin_guild_id
+        if admin_guild_id and admin_guild_id != settings.dev_guild_id:
+            guild = discord.Object(id=admin_guild_id)
+            synced = await self.tree.sync(guild=guild)
+            log.info("synced %d commands to admin guild %s", len(synced), guild.id)
+
         self.prune_cache.start()
+
+    async def apply_activity(self, activity: discord.BaseActivity | None) -> None:
+        """Show an activity now and keep it for future reconnects."""
+        self.activity = activity
+        await self.change_presence(activity=activity)
 
     async def on_ready(self) -> None:
         log.info("connected as %s in %d guilds", self.user, len(self.guilds))

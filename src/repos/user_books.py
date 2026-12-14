@@ -14,6 +14,10 @@ STATUS_READING = "reading"
 STATUS_FINISHED = "finished"
 STATUS_WANT_TO_READ = "want_to_read"
 
+# Shelf sections in display order.
+SHELF_STATUSES = (STATUS_WANT_TO_READ, STATUS_READING, STATUS_FINISHED)
+SHELF_PAGE_SIZE = 10
+
 
 @dataclass(slots=True)
 class Entry:
@@ -174,6 +178,7 @@ async def shelf(
     *,
     status: str | None = None,
     limit: int = 100,
+    offset: int = 0,
 ) -> list[ShelfItem]:
     sql = """
         SELECT ub.book_id, b.title, b.authors, ub.status, ub.rating, ub.finished_at
@@ -185,8 +190,12 @@ async def shelf(
     if status is not None:
         sql += " AND ub.status = ?"
         params.append(status)
-    sql += " ORDER BY COALESCE(ub.finished_at, ub.updated_at) DESC LIMIT ?"
-    params.append(limit)
+    # book_id breaks ties so paging never skips or repeats a book.
+    sql += (
+        " ORDER BY COALESCE(ub.finished_at, ub.updated_at) DESC, ub.book_id DESC"
+        " LIMIT ? OFFSET ?"
+    )
+    params.extend((limit, offset))
 
     async with conn.execute(sql, params) as cursor:
         rows = await cursor.fetchall()
@@ -201,6 +210,74 @@ async def shelf(
         )
         for row in rows
     ]
+
+
+@dataclass(slots=True)
+class ShelfPage:
+    """One page of a shelf: up to ``SHELF_PAGE_SIZE`` books from each section."""
+
+    page: int
+    pages: int
+    counts: dict[str, int]
+    sections: dict[str, list[ShelfItem]]
+
+    @property
+    def total(self) -> int:
+        return sum(self.counts.values())
+
+
+async def shelf_counts(
+    conn: aiosqlite.Connection, guild_id: int, user_id: int
+) -> dict[str, int]:
+    """How many books are in each shelf section, with no cap."""
+    counts = dict.fromkeys(SHELF_STATUSES, 0)
+    async with conn.execute(
+        """
+        SELECT ub.status, COUNT(*) AS n
+        FROM user_books ub
+        JOIN books b ON b.id = ub.book_id
+        WHERE ub.guild_id = ? AND ub.user_id = ?
+        GROUP BY ub.status
+        """,
+        (guild_id, user_id),
+    ) as cursor:
+        for row in await cursor.fetchall():
+            counts[row["status"]] = int(row["n"])
+    return counts
+
+
+def shelf_page_count(counts: dict[str, int], per_section: int = SHELF_PAGE_SIZE) -> int:
+    largest = max(counts.values(), default=0)
+    return max(1, -(-largest // per_section))
+
+
+async def shelf_page(
+    conn: aiosqlite.Connection,
+    guild_id: int,
+    user_id: int,
+    page: int = 1,
+    *,
+    per_section: int = SHELF_PAGE_SIZE,
+) -> ShelfPage:
+    """Load one page of a shelf. Out-of-range pages are clamped."""
+    counts = await shelf_counts(conn, guild_id, user_id)
+    pages = shelf_page_count(counts, per_section)
+    page = min(max(page, 1), pages)
+    offset = (page - 1) * per_section
+    sections: dict[str, list[ShelfItem]] = {}
+    for status in SHELF_STATUSES:
+        if counts[status] > offset:
+            sections[status] = await shelf(
+                conn,
+                guild_id,
+                user_id,
+                status=status,
+                limit=per_section,
+                offset=offset,
+            )
+        else:
+            sections[status] = []
+    return ShelfPage(page=page, pages=pages, counts=counts, sections=sections)
 
 
 async def currently_reading(
